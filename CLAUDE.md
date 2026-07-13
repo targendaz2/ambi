@@ -19,9 +19,15 @@ the Amber compiler with the project's dependencies on `PATH`.
 ## Design decisions
 
 - **Shell out to `bin`, don't reimplement it.** `ambi` never talks to GitHub/providers directly —
-  all downloads go through the `bin` binary as a subprocess. `ambi` reads `bin`'s own global
-  `~/.config/bin/config.json` (keyed by absolute install path) afterward to learn the resolved
-  version, rather than parsing install-time stdout.
+  all downloads go through the `bin` binary as a subprocess.
+- **Project-scoped `bin` state via `BIN_CONFIG`, not `bin`'s global config.** Every `bin`
+  invocation gets `BIN_CONFIG` set to a project-local `.ambi/bin-config.json` (gitignored),
+  pre-created if missing (`bin` requires the file to already exist — it won't create one at a
+  `BIN_CONFIG` path itself). This isolates `ambi` projects from the user's global
+  `~/.config/bin/config.json` and from each other, and lets `ambi` learn the resolved version
+  after an install by reading that project-local file back — no home-directory lookup, no path
+  canonicalization, since `ambi` is the only writer/reader and always passes the same `dest` path
+  for both the install call and the later lookup.
 - **Project-local installs, not global.** Binaries land in `.ambi/bin/` (gitignored), isolated per
   project — analogous to `node_modules/.bin`. Not the shared global `bin` store.
 - **Lockfile is platform-agnostic.** `ambi.lock` pins only the source URL + exact version _tag_
@@ -53,6 +59,8 @@ Deferred past v1: `update`, and the Amber verbs `eval`/`docs`/`completion`.
 - `ambi.json` — manifest, committed to git. `{ "dependencies": { "<name>": { "url": "..." } } }`
 - `ambi.lock` — lockfile, committed to git. `{ "packages": { "<name>": { "url": "...", "version": "..." } } }`
 - `.ambi/bin/` — project-local install dir, gitignored.
+- `.ambi/bin-config.json` — `bin`'s own state file, redirected here via `BIN_CONFIG`, gitignored.
+  Local cache only, not a source of truth — `ambi.lock` is.
 
 ## Full design spec
 

@@ -45,17 +45,24 @@ on `PATH`.
 - **`.ambi/bin/`** (project-local install directory, gitignored) — where all managed binaries
   actually land, including the Amber compiler. Isolated per project, analogous to
   `node_modules/.bin`.
+- **`.ambi/bin-config.json`** (gitignored, local cache only) — `bin` supports a `BIN_CONFIG`
+  environment variable that redirects its own state file. `ambi` points every `bin` invocation at
+  this project-scoped file instead of `bin`'s global `~/.config/bin/config.json`, isolating
+  installs from the user's global `bin` usage and from other `ambi` projects. Per `bin`'s source
+  (`pkg/config/config.go`, `getConfigPath`), the file must already exist before `bin` runs — `ambi`
+  creates it empty if missing. `ambi` reads this file back after an install to learn the version
+  `bin` resolved; because `ambi` is the only writer/reader, it can match on the exact `dest` path
+  string it passed to `bin install`, with no canonicalization needed.
 - `ambi` never talks to GitHub or any provider directly. All installs go through `bin` as a
-  subprocess. After a `bin install` completes, `ambi` reads `bin`'s own global
-  `~/.config/bin/config.json` (keyed by absolute install path) to learn the version `bin` actually
-  resolved, rather than parsing install-time stdout.
+  subprocess.
 
 ## Components
 
 1. **CLI** (`clap`, derive API) — subcommands: `init`, `add`, `remove`, `install` (alias `sync`),
    `list`, `run`, `build`, `check`, `test`.
 2. **Manifest module** (`serde_json`) — reads/writes `ambi.json`:
-3. ```json
+
+   ```json
    {
      "dependencies": {
        "jq": { "url": "github.com/jqlang/jq" },
@@ -63,7 +70,9 @@ on `PATH`.
      }
    }
    ```
-4. **Lockfile module** (`serde_json`) — reads/writes `ambi.lock`:
+
+3. **Lockfile module** (`serde_json`) — reads/writes `ambi.lock`:
+
    ```json
    {
      "packages": {
@@ -71,36 +80,38 @@ on `PATH`.
      }
    }
    ```
-5. **Project resolution** — locates the project root by walking up from the current directory
+
+4. **Project resolution** — locates the project root by walking up from the current directory
    looking for `ambi.json` (mirrors how Cargo finds `Cargo.toml`).
-6. **bin-integration module** — subprocess wrapper around the `bin` binary:
+5. **bin-integration module** — subprocess wrapper around the `bin` binary:
    - Locates `bin` on `PATH`; fails with an actionable error (pointing at bin's install
      instructions) if absent.
-   - Invokes `bin install <url>[/releases/tag/<version>] <path>`, surfaces `bin`'s stderr on
-     failure rather than swallowing it.
-   - Reads `bin`'s global `config.json` after a successful install to extract the resolved version
+   - Ensures `.ambi/bin-config.json` exists (creating it empty if missing), then invokes
+     `bin install <url>[/releases/tag/<version>] <path>` with `BIN_CONFIG` set to that file,
+     surfacing `bin`'s stderr on failure rather than swallowing it.
+   - Reads `.ambi/bin-config.json` after a successful install to extract the resolved version
      for the given install path.
-7. **Dependency sync engine** — a shared `ensure_installed()` routine used by both `ambi install`
+6. **Dependency sync engine** — a shared `ensure_installed()` routine used by both `ambi install`
    and the Amber-verb commands: for every entry in the manifest, install it if the binary is
    missing from `.ambi/bin/` (resolving and locking "latest" if the dependency isn't yet in the
    lock; otherwise installing the locked version).
-8. **Amber integration module** — `amber` (`github.com/amber-lang/amber`) is a known constant
+7. **Amber integration module** — `amber` (`github.com/amber-lang/amber`) is a known constant
    dependency name. `ambi init` adds it to a fresh manifest automatically. The `run`/`build`/
    `check`/`test` commands each: call `ensure_installed()` for the full dependency set, then exec
    `.ambi/bin/amber <verb> <forwarded args>` with `.ambi/bin` prepended to the subprocess's `PATH`,
    forwarding stdout/stderr/exit code untouched.
-9. **Command handlers** — one per subcommand, composing the modules above.
-10. **Error handling** (`anyhow`) — clear messages for: `bin` missing from `PATH`, install/network
-    failure (via surfaced `bin` stderr), malformed manifest/lock JSON, unknown dependency name on
-    `remove`, missing binary on the Amber-verb commands.
+8. **Command handlers** — one per subcommand, composing the modules above.
+9. **Error handling** (`anyhow`) — clear messages for: `bin` missing from `PATH`, install/network
+   failure (via surfaced `bin` stderr), malformed manifest/lock JSON, unknown dependency name on
+   `remove`, missing binary on the Amber-verb commands.
 
 ## Data flow
 
 - **`ambi init`** → creates `ambi.json` in the current directory with `amber` pre-declared as a
   dependency (not yet installed; no lock entry yet).
 - **`ambi add <url> [name]`** → `name` defaults to the repo name parsed from `url` unless given →
-  `bin install <url> .ambi/bin/<name>` → read `bin`'s config.json for the resolved version → write
-  `{url}` to `ambi.json` and `{url, version}` to `ambi.lock`.
+  `bin install <url> .ambi/bin/<name>` (with `BIN_CONFIG=.ambi/bin-config.json`) → read that file
+  for the resolved version → write `{url}` to `ambi.json` and `{url, version}` to `ambi.lock`.
 - **`ambi install` / `ambi sync`** → `ensure_installed()` over every `ambi.json` entry: for
   dependencies already in `ambi.lock`, install the locked version
   (`bin install <url>/releases/tag/<version> .ambi/bin/<name>`) if not already present on disk;
